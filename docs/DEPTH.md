@@ -33,3 +33,7 @@
 | TRAP-50 | 监测实验分组流量配比偏斜（SRM）及异常失败率，超阈值立即触发护栏告警与熔断 | `src/clinicqueue/attendance_signals/noshow_feed.py` | `tests/test_attendance_signals.py::TestRehabSlotTelemetry::test_srm_guardrail_breach_detection` |
 | TRAP-53 | 上游词典、目录、禁售或遥测任一变更均推进对应世代位并向回执与审计模块实时传播 | `src/clinicqueue/booking_voucher/service.py` | `tests/test_booking_voucher.py::TestRehabSlotAudit::test_edition_vector_propagation` |
 | TRAP-54 | 脏查询、空白字符或过期凭据进入请求链时优雅退化并返回清晰可观测状态，不崩溃 | `src/clinicqueue/therapy_intent/service.py` | `tests/test_therapy_intent.py::TestRehabSlotLexicon::test_dirty_query_graceful_degradation` |
+| TRAP-55 | 完诊率实测读数按采样新鲜度衰减，读数越旧对排序与配额影响越小；目录兜底值不参与衰减放大 | `src/clinicqueue/diversity_reranker/mmr_scheduler.py` | `tests/test_diversity_reranker.py::TestRehabSlotRanker::test_stale_reading_dampens_ranking_influence` |
+| TRAP-56 | 冷启动时段保底曝光每轮至多一个，仅占末位且不挤掉完诊把握大的老时段；已获实测读数后不再占用 | `src/clinicqueue/diversity_reranker/mmr_scheduler.py` | `tests/test_diversity_reranker.py::TestRehabSlotRanker::test_coldstart_slot_guaranteed_exposure` |
+| TRAP-57 | 返回的技师组配额与各组装实际入排条数逐一对齐，不做预分配空配额 | `src/clinicqueue/diversity_reranker/mmr_scheduler.py` | `tests/test_diversity_reranker.py::TestRehabSlotRanker::test_returned_quota_matches_actual_placement` |
+| TRAP-58 | 凭有效回执确认到诊/爽约后累加时段履约统计并影响后续排位；同一回执重试只生效一次 | `src/clinicqueue/booking_voucher/service.py`, `src/clinicqueue/booking_voucher/queue_audit.py` | `tests/test_booking_voucher.py::TestRehabSlotAudit::test_feedback_retry_only_applies_once`, `tests/test_booking_voucher.py::TestRehabSlotAudit::test_feedback_shifts_subsequent_ranking` |

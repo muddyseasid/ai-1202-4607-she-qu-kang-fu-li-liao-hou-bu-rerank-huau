@@ -88,9 +88,10 @@ def build_cln_parser() -> argparse.ArgumentParser:
     p_verify = sub.add_parser("verify-receipt", help="校验历史回执是否仍然有效")
     p_verify.add_argument("--receipt-id", required=True, help="回执编号")
 
-    p_fb = sub.add_parser("feedback", help="提交绑定回执的确认反馈")
+    p_fb = sub.add_parser("feedback", help="提交绑定回执的确认反馈（到诊或爽约，重试只生效一次）")
     p_fb.add_argument("--receipt-id", required=True, help="回执编号")
-    p_fb.add_argument("--note", default="cli_confirmed", help="反馈备注")
+    p_fb.add_argument("--note", default="cli_confirmed", help="反馈备注（含 attended/到诊 或 no_show/爽约 关键字）")
+    p_fb.add_argument("--slot-id", default="", help="反馈对应的时段编号（缺省取回执首条候选）")
     p_fb.add_argument("--at", default="2026-12-02T11:15:00Z", help="反馈时间戳")
 
     return parser
@@ -213,7 +214,7 @@ def run_cln_cli(argv: Optional[Sequence[str]] = None) -> int:
             return 0 if chk["valid"] else 2
 
         if ns.command == "feedback":
-            _print_cln_json(pipe.submit_cln_feedback(ns.receipt_id, ns.note, ns.at))
+            _print_cln_json(pipe.submit_cln_feedback(ns.receipt_id, ns.note, ns.at, ns.slot_id))
             return 0
 
         return 2

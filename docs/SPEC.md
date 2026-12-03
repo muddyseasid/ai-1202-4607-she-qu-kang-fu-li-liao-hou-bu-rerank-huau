@@ -35,7 +35,8 @@
 - `POST /api/v1/catalog/restore` → `200 OK` / `409 Conflict`：按历史快照恢复主目录并继续递增目录世代号，保留独立禁售约束。
 - `POST /api/v1/restrictions` / `POST /api/v1/grants` / `POST /api/v1/telemetry` → `200 OK`：分别推进 `restriction` / `telemetry` 世代。
 - `GET /api/v1/receipts/<receipt_id>` → `200 OK`（有效） / `409 Conflict`（世代已漂移） / `404 Not Found`。
-- `POST /api/v1/receipts/<receipt_id>/feedback` → `200 OK` / `409 Conflict`（陈旧回执拦截）。
+- `POST /api/v1/receipts/<receipt_id>/feedback` → `200 OK` / `409 Conflict`（陈旧回执拦截）。请求体可带 `slot_id`（缺省取回执首条候选）与 `note`；备注含 `attended/到诊` 或 `no_show/爽约` 关键字时计入该时段履约统计并影响后续排序，同一回执重复提交仅首次生效并在响应中标记 `duplicate`。
+- 返回体 `quota_allocation` 与 `ranked_sessions` 中各技师组实际入排条数逐一对齐；`decision_reason` 为 `CLN_COLDSTART_QUOTA` 的条目为冷启动保底曝光位（每轮至多一个）。
 
 ## 4. CLI 子命令约定
 

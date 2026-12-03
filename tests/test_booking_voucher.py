@@ -105,6 +105,51 @@ class TestRehabSlotAudit(unittest.TestCase):
         self.assertTrue(res["accepted"])
         self.assertEqual(res["feedback_count"], 1)
 
+    def test_feedback_retry_only_applies_once(self) -> None:
+        """同一回执的反馈重试只生效一次，不重复累计。"""
+        slip = self._issue_sample()
+        first = self.svc.submit_cln_feedback(slip.cln_receipt_id, "到诊 attended", "2026-12-02T10:05:00Z", "CLN-703")
+        retry = self.svc.submit_cln_feedback(slip.cln_receipt_id, "到诊 attended", "2026-12-02T10:06:00Z", "CLN-703")
+        self.assertFalse(first["duplicate"])
+        self.assertTrue(retry["duplicate"])
+        self.assertEqual(retry["feedback_count"], 1)
+        self.assertEqual(self.svc.read_cln_feedback_stats(), {"CLN-703": (1, 0)})
+
+    def test_feedback_shifts_subsequent_ranking(self) -> None:
+        """凭有效回执确认爽约后，该时段的后续排位被压低。"""
+        from clinicqueue.booking_voucher.queue_audit import CLN_FB_NO_SHOW
+
+        def _rank_ids() -> list[str]:
+            items = self.cat.list_cln_items()
+            parsed = self.lex.parse_cln_request("肩周松解空档 康复", "2026-12-02T10:00:00Z")
+            vis = self.rest.evaluate_cln_items(items, "2026-12-02T10:00:00Z", None)
+            rec = self.recall.retrieve_cln_candidates(parsed, items, vis, "")
+            bundle = self.tel.resolve_cln_bundle(items, "2026-12-02T10:00:00Z")
+            plan = self.ranker.rank_cln_candidates(
+                rec, items, bundle, 5, "subj-fb", "layer_fb", "2026-12-02T10:00:00Z",
+                cln_feedback=self.svc.read_cln_feedback_stats(),
+            )
+            return [e.slot_id for e in plan.cln_entries]
+
+        before = _rank_ids()
+        slip = self._issue_sample()
+        top = before[0]
+        res = self.svc.submit_cln_feedback(slip.cln_receipt_id, "爽约 no_show", "2026-12-02T10:05:00Z", top)
+        self.assertEqual(res["outcome"], CLN_FB_NO_SHOW)
+        after = _rank_ids()
+        self.assertNotEqual(after[0], top)
+
+    def test_feedback_stat_read_after_reopen(self) -> None:
+        """反馈统计经 SQLite 持久化，重连后可继续影响后续排序。"""
+        slip = self._issue_sample()
+        self.svc.submit_cln_feedback(slip.cln_receipt_id, "到诊 attended", "2026-12-02T10:05:00Z", "CLN-702")
+        reopened = ClinicWalLedger(self.db_path)
+        try:
+            stats = RehabSlotAuditService(reopened.connection).read_cln_feedback_stats()
+            self.assertEqual(stats.get("CLN-702"), (1, 0))
+        finally:
+            reopened.close()
+
     def test_missing_receipt_returns_not_found(self) -> None:
         chk = self.svc.verify_cln_receipt("BKG-MISSING-000")
         self.assertFalse(chk.cln_valid)

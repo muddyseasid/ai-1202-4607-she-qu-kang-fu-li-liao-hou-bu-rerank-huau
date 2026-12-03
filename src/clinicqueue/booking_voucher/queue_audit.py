@@ -7,6 +7,27 @@ from typing import Dict, List, Sequence
 from clinicqueue.booking_voucher.contracts import RehabSlotEditionVector, RehabSlotReceiptCheck
 
 
+CLN_FB_ATTENDED = "attended"
+CLN_FB_NO_SHOW = "no_show"
+
+_CLN_ATTEND_WORDS = ("attended", "arrived", "checked_in", "check_in", "present", "confirm_ok", "到诊", "到店", "签到", "已到")
+_CLN_NOSHOW_WORDS = ("no_show", "noshow", "missed", "absent", "skip", "爽约", "未到", "缺席")
+
+
+def cln_parse_feedback_outcome(cln_note: str) -> str:
+    """把回执反馈备注归类为到诊 / 爽约；无法判定时返回空串（不计入统计）。"""
+    cln_text = str(cln_note or "").strip().lower()
+    if not cln_text:
+        return ""
+    for cln_word in _CLN_NOSHOW_WORDS:
+        if cln_word in cln_text:
+            return CLN_FB_NO_SHOW
+    for cln_word in _CLN_ATTEND_WORDS:
+        if cln_word in cln_text:
+            return CLN_FB_ATTENDED
+    return ""
+
+
 def cln_compute_edition_digest(cln_editions: RehabSlotEditionVector, cln_iids: Sequence[str], cln_outc: str) -> str:
     cln_body = json.dumps(
         {"editions": cln_editions.serialize_cln_editions(), "items": list(cln_iids), "outcome": cln_outc, "pkg": "clinicqueue"},

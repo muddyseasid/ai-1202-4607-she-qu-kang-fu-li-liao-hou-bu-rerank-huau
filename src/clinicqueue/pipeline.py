@@ -88,6 +88,7 @@ class TherapyQueuePipeline:
                 subject_id,
                 layer,
                 at,
+                cln_feedback=self.cln_audit.read_cln_feedback_stats(),
             )
             slip = self.cln_audit.issue_cln_receipt(
                 parsed,
@@ -183,9 +184,9 @@ class TherapyQueuePipeline:
             chk = self.cln_audit.verify_cln_receipt(receipt_id)
             return chk.serialize_cln_check()
 
-    def submit_cln_feedback(self, receipt_id: str, note: str, at: str) -> Dict[str, Any]:
+    def submit_cln_feedback(self, receipt_id: str, note: str, at: str, slot_id: str = "") -> Dict[str, Any]:
         with self.cln_lock:
-            return self.cln_audit.submit_cln_feedback(receipt_id, note, at)
+            return self.cln_audit.submit_cln_feedback(receipt_id, note, at, slot_id)
 
 
 RehabSlotPipelineConflictError = RehabSlotCatalogConflictError

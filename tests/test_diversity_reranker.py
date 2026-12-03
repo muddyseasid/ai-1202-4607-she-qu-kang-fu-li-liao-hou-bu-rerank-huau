@@ -85,6 +85,108 @@ class TestRehabSlotRanker(unittest.TestCase):
         self.assertLessEqual(len(plan.cln_entries), 2)
         self.assertTrue(all(0.0 <= e.cln_prob <= 1.0 for e in plan.cln_entries))
 
+    def test_returned_quota_matches_actual_placement(self) -> None:
+        """返回的配额必须与各技师组实排条数逐一对齐。"""
+        for limit in (1, 2, 3, 5):
+            plan = self._run_rank(limit=limit)
+            actual: dict = {}
+            for e in plan.cln_entries:
+                actual[e.therapist_group] = actual.get(e.therapist_group, 0) + 1
+            self.assertEqual(plan.cln_quotas, actual)
+            self.assertEqual(sum(plan.cln_quotas.values()), len(plan.cln_entries))
+
+    def test_coldstart_slot_guaranteed_exposure(self) -> None:
+        """冷启动时段即使基础分偏低也获得至多一个保底曝光位。"""
+        from clinicqueue.diversity_reranker.mmr_scheduler import cln_select_entries
+        from clinicqueue.session_catalog.contracts import RehabSlotCatalogItem
+        from clinicqueue.slot_recall.contracts import RehabSlotRecallHit
+        from clinicqueue.attendance_signals.contracts import RehabSlotResolvedSignal
+
+        def _item(sid: str, base: float, new: bool) -> RehabSlotCatalogItem:
+            return RehabSlotCatalogItem(
+                slot_id=sid, session_title=sid, therapist_group="G-" + sid, session_code=sid,
+                cln_tags=(), completion_rate=0.9, cln_base_score=base, session_exp_pos=1,
+                session_is_new=new, cln_win_start="2026-01-01T00:00:00Z", cln_win_end="2027-01-01T00:00:00Z",
+            )
+
+        items = [_item("OLD-1", 0.90, False), _item("OLD-2", 0.88, False), _item("NEW-1", 0.20, True)]
+        imap = {it.slot_id: it for it in items}
+        hits = [
+            RehabSlotRecallHit(slot_id=it.slot_id, cln_bm25=1.0, cln_sec_raw=1.0, cln_rrf=0.02,
+                               cln_ips=1.0, cln_matched=(), cln_ch_note="x")
+            for it in items
+        ]
+        smap = {
+            it.slot_id: RehabSlotResolvedSignal(
+                slot_id=it.slot_id, cln_canon_val=0.9, cln_obs_unit="ratio", cln_zscore=0.0,
+                cln_src_kind="telemetry_live", cln_schema_ver="v2",
+            )
+            for it in items
+        }
+        imap["NEW-1"] = _item("NEW-1", 0.20, True)
+        smap["NEW-1"] = RehabSlotResolvedSignal(
+            slot_id="NEW-1", cln_canon_val=0.9, cln_obs_unit="ratio", cln_zscore=0.0,
+            cln_src_kind="catalog_fallback", cln_schema_ver="nominal",
+        )
+        entries, _ = cln_select_entries(hits, imap, smap, cln_limit=2)
+        reasons = {e.slot_id: e.cln_dec_reason for e in entries}
+        self.assertEqual(len(entries), 2)
+        self.assertIn("NEW-1", reasons)
+        self.assertEqual(reasons["NEW-1"], "CLN_COLDSTART_QUOTA")
+
+        # 保底位只占末位，最强老时段仍稳居首位。
+        self.assertIn(entries[0].slot_id, {"OLD-1", "OLD-2"})
+
+        entries_all, _ = cln_select_entries(hits, imap, smap, cln_limit=3)
+        reasons_all = {e.slot_id: e.cln_dec_reason for e in entries_all}
+        self.assertEqual(len(entries_all), 3)
+        self.assertIn("NEW-1", reasons_all)
+
+        # 所有冷启时段都已拥有实测读数时不再额外占用保底位。
+        smap2 = dict(smap)
+        smap2["NEW-1"] = RehabSlotResolvedSignal(
+            slot_id="NEW-1", cln_canon_val=0.9, cln_obs_unit="ratio", cln_zscore=0.0,
+            cln_src_kind="telemetry_live", cln_schema_ver="v2",
+        )
+        entries2, _ = cln_select_entries(hits, imap, smap2, cln_limit=2)
+        self.assertEqual(len(entries2), 2)
+        self.assertNotIn("NEW-1", {e.slot_id for e in entries2})
+
+    def test_stale_reading_dampens_ranking_influence(self) -> None:
+        """完诊率读数越旧（decay 越小），对排序得分的影响越小。"""
+        from clinicqueue.diversity_reranker.mmr_scheduler import cln_select_entries
+        from clinicqueue.session_catalog.contracts import RehabSlotCatalogItem
+        from clinicqueue.slot_recall.contracts import RehabSlotRecallHit
+        from clinicqueue.attendance_signals.contracts import RehabSlotResolvedSignal
+
+        def _item(sid: str, base: float) -> RehabSlotCatalogItem:
+            return RehabSlotCatalogItem(
+                slot_id=sid, session_title=sid, therapist_group="G-" + sid, session_code=sid,
+                cln_tags=(), completion_rate=0.9, cln_base_score=base, session_exp_pos=1,
+                session_is_new=False, cln_win_start="2026-01-01T00:00:00Z", cln_win_end="2027-01-01T00:00:00Z",
+            )
+
+        items = [_item("A", 0.5), _item("B", 0.5)]
+        imap = {it.slot_id: it for it in items}
+        hits = [
+            RehabSlotRecallHit(slot_id=it.slot_id, cln_bm25=1.0, cln_sec_raw=1.0, cln_rrf=0.02,
+                               cln_ips=1.0, cln_matched=(), cln_ch_note="x")
+            for it in items
+        ]
+
+        def _sig(sid: str, val: float, dec: float) -> RehabSlotResolvedSignal:
+            return RehabSlotResolvedSignal(
+                slot_id=sid, cln_canon_val=val, cln_obs_unit="ratio", cln_zscore=2.0 if val > 0.9 else -2.0,
+                cln_src_kind="telemetry_live", cln_schema_ver="v2", cln_decay=dec,
+            )
+
+        fresh, _ = cln_select_entries(hits, imap, {"A": _sig("A", 1.0, 1.0), "B": _sig("B", 0.5, 1.0)}, cln_limit=2)
+        stale, _ = cln_select_entries(hits, imap, {"A": _sig("A", 1.0, 0.01), "B": _sig("B", 0.5, 0.01)}, cln_limit=2)
+        fresh_gap = abs({e.slot_id: e.cln_score for e in fresh}["A"] - {e.slot_id: e.cln_score for e in fresh}["B"])
+        stale_gap = abs({e.slot_id: e.cln_score for e in stale}["A"] - {e.slot_id: e.cln_score for e in stale}["B"])
+        self.assertGreater(stale_gap, 0.0)
+        self.assertLess(stale_gap, fresh_gap)
+
 
 if __name__ == "__main__":
     unittest.main()

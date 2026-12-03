@@ -1,11 +1,15 @@
-import hashlib
 import math
-from typing import Dict, List, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from clinicqueue.session_catalog.contracts import RehabSlotCatalogItem
 from clinicqueue.slot_recall.contracts import RehabSlotRecallHit
 from clinicqueue.attendance_signals.contracts import RehabSlotResolvedSignal
 from clinicqueue.diversity_reranker.contracts import RehabSlotRankedEntry
+
+# 冷启动扶植位最多一个；已获得实测读数的时段不再占用保底位。
+_CLN_EXPLORE_SEATS = 1
+_CLN_FB_ADJ_SCALE = 0.6
+_CLN_FB_ADJ_CAP = 1.2
 
 
 def cln_stable_softmax(cln_logits: Sequence[float], cln_temp: float = 1.0) -> List[float]:
@@ -46,13 +50,20 @@ def cln_select_entries(
     cln_limit: int,
     cln_temp: float = 1.25,
     cln_ood_th: float = 0.015,
+    cln_feedback: Optional[Dict[str, Tuple[int, int]]] = None,
 ) -> Tuple[List[RehabSlotRankedEntry], Dict[str, int]]:
     cln_sc: List[Tuple[float, RehabSlotCatalogItem, RehabSlotRecallHit, RehabSlotResolvedSignal]] = []
     for cln_hit in cln_hits:
         clinic_slot = cln_imap[cln_hit.slot_id]
         cln_sig = cln_smap[cln_hit.slot_id]
         cln_lg = (cln_hit.cln_rrf * 32.0) + (clinic_slot.cln_base_score * 1.4)
-        cln_lg += max(-0.5, min(0.5, cln_sig.cln_zscore * 0.2))
+        # 完诊率实测读数按新鲜度衰减：读数越旧，对排序与配额的影响越小。
+        cln_dc = max(0.0, min(1.0, cln_sig.cln_decay))
+        cln_zterm = max(-0.5, min(0.5, cln_sig.cln_zscore * 0.2))
+        cln_rate = max(0.0, min(1.0, cln_sig.cln_canon_val))
+        cln_lg += cln_dc * (cln_zterm + 0.25 * (cln_rate - 0.5))
+        cln_fb_adj = _cln_feedback_adjust(cln_feedback or {}, clinic_slot.slot_id)
+        cln_lg += cln_fb_adj
         if clinic_slot.session_is_new:
             cln_lg += 0.35
         cln_sc.append((cln_lg, clinic_slot, cln_hit, cln_sig))
@@ -60,7 +71,7 @@ def cln_select_entries(
     cln_probs = cln_stable_softmax([r[0] for r in cln_sc], cln_temp=cln_temp)
     cln_zw: Dict[str, float] = {}
     for cln_idx, (_, clinic_slot, _, _) in enumerate(cln_sc):
-        cln_bk = "cln_new_explore" if ("diversity" == "feedback" and clinic_slot.session_is_new) else clinic_slot.therapist_group
+        cln_bk = clinic_slot.therapist_group
         cln_zw[cln_bk] = cln_zw.get(cln_bk, 0.0) + max(0.1, cln_probs[cln_idx])
     cln_tn = min(cln_limit, len(cln_sc))
     cln_qts = cln_hamilton_quota(cln_zw, cln_tn)
@@ -74,23 +85,12 @@ def cln_select_entries(
     cln_used_id = set()
 
     for cln_pr, cln_lg, clinic_slot, cln_hit, cln_sig in cln_cands:
-        cln_bk = "cln_new_explore" if ("diversity" == "feedback" and clinic_slot.session_is_new) else clinic_slot.therapist_group
+        cln_bk = clinic_slot.therapist_group
         if cln_used_c.get(cln_bk, 0) < cln_qts.get(cln_bk, 1) and len(cln_chosen) < cln_tn:
             cln_used_c[cln_bk] = cln_used_c.get(cln_bk, 0) + 1
             cln_used_id.add(clinic_slot.slot_id)
             cln_chosen.append(
-                RehabSlotRankedEntry(
-                    slot_id=clinic_slot.slot_id,
-                    session_title=clinic_slot.session_title,
-                    therapist_group=clinic_slot.therapist_group,
-                    cln_score=cln_lg,
-                    cln_prob=cln_pr,
-                    cln_sig_val=cln_sig.cln_canon_val,
-                    cln_sig_src=cln_sig.cln_src_kind,
-                    cln_fb_reason=cln_sig.cln_fb_reason,
-                    cln_dec_reason="CLN_COLDSTART_QUOTA" if ("diversity" == "feedback" and clinic_slot.session_is_new) else "CLN_DIVERSITY_QUOTA",
-                    cln_ood=(cln_hit.cln_rrf < cln_ood_th),
-                )
+                _cln_make_entry(cln_pr, cln_lg, clinic_slot, cln_hit, cln_sig, "CLN_DIVERSITY_QUOTA", cln_ood_th)
             )
     for cln_pr, cln_lg, clinic_slot, cln_hit, cln_sig in cln_cands:
         if len(cln_chosen) >= cln_tn:
@@ -98,18 +98,83 @@ def cln_select_entries(
         if clinic_slot.slot_id not in cln_used_id:
             cln_used_id.add(clinic_slot.slot_id)
             cln_chosen.append(
-                RehabSlotRankedEntry(
-                    slot_id=clinic_slot.slot_id,
-                    session_title=clinic_slot.session_title,
-                    therapist_group=clinic_slot.therapist_group,
-                    cln_score=cln_lg,
-                    cln_prob=cln_pr,
-                    cln_sig_val=cln_sig.cln_canon_val,
-                    cln_sig_src=cln_sig.cln_src_kind,
-                    cln_fb_reason=cln_sig.cln_fb_reason,
-                    cln_dec_reason="CLN_OVERFLOW_RANKED",
-                    cln_ood=(cln_hit.cln_rrf < cln_ood_th),
-                )
+                _cln_make_entry(cln_pr, cln_lg, clinic_slot, cln_hit, cln_sig, "CLN_OVERFLOW_RANKED", cln_ood_th)
             )
-    return cln_chosen, cln_qts
+
+    cln_chosen = _cln_guarantee_coldstart(cln_cands, cln_chosen, cln_tn, cln_ood_th)
+
+    # 返回真实入排条数作为配额，确保各技师组实排与配额逐一对齐。
+    cln_actual: Dict[str, int] = {}
+    for cln_e in cln_chosen:
+        cln_actual[cln_e.therapist_group] = cln_actual.get(cln_e.therapist_group, 0) + 1
+    return cln_chosen, dict(sorted(cln_actual.items()))
+
+
+def _cln_feedback_adjust(cln_feedback: Dict[str, Tuple[int, int]], cln_sid: str) -> float:
+    cln_att, cln_miss = cln_feedback.get(cln_sid, (0, 0))
+    cln_raw = (int(cln_att) - int(cln_miss)) * _CLN_FB_ADJ_SCALE
+    return max(-_CLN_FB_ADJ_CAP, min(_CLN_FB_ADJ_CAP, cln_raw))
+
+
+def _cln_make_entry(
+    cln_pr: float,
+    cln_lg: float,
+    clinic_slot: RehabSlotCatalogItem,
+    cln_hit: RehabSlotRecallHit,
+    cln_sig: RehabSlotResolvedSignal,
+    cln_reason: str,
+    cln_ood_th: float,
+) -> RehabSlotRankedEntry:
+    return RehabSlotRankedEntry(
+        slot_id=clinic_slot.slot_id,
+        session_title=clinic_slot.session_title,
+        therapist_group=clinic_slot.therapist_group,
+        cln_score=cln_lg,
+        cln_prob=cln_pr,
+        cln_sig_val=cln_sig.cln_canon_val,
+        cln_sig_src=cln_sig.cln_src_kind,
+        cln_fb_reason=cln_sig.cln_fb_reason,
+        cln_dec_reason=cln_reason,
+        cln_ood=(cln_hit.cln_rrf < cln_ood_th),
+    )
+
+
+def _cln_guarantee_coldstart(
+    cln_cands: Sequence[Tuple[float, float, RehabSlotCatalogItem, RehabSlotRecallHit, RehabSlotResolvedSignal]],
+    cln_chosen: Sequence[RehabSlotRankedEntry],
+    cln_tn: int,
+    cln_ood_th: float,
+) -> List[RehabSlotRankedEntry]:
+    """冷启动时段保底曝光：每次至多一个未入选且尚无实测读数的时段占位。
+
+    保底位放在末位，且仅替换当前最后一位，避免额外挤占完诊把握大的老时段；
+    已攒到实测读数的新时段视为完成冷启动，不再占用保底位。
+    """
+    cln_out = list(cln_chosen)
+    if cln_tn <= 0 or not cln_out:
+        return cln_out
+    cln_taken = {e.slot_id for e in cln_out}
+    cln_explore = [
+        c for c in cln_cands
+        if c[2].session_is_new
+        and c[3].slot_id not in cln_taken
+        and c[4].cln_src_kind != "telemetry_live"
+    ]
+    # 已有冷启时段凭常规配额入排时，本次不再额外占用保底位（每轮至多一个）。
+    cln_explore_taken = [
+        c for c in cln_cands
+        if c[2].session_is_new
+        and c[3].slot_id in cln_taken
+        and c[4].cln_src_kind != "telemetry_live"
+    ]
+    if not cln_explore or cln_explore_taken:
+        return cln_out
+    if len(cln_out) >= cln_tn:
+        cln_out = cln_out[: max(0, cln_tn - _CLN_EXPLORE_SEATS)]
+    cln_best = min(cln_explore, key=lambda c: (-c[0], c[2].slot_id))
+    cln_out.append(
+        _cln_make_entry(cln_best[0], cln_best[1], cln_best[2], cln_best[3], cln_best[4], "CLN_COLDSTART_QUOTA", cln_ood_th)
+    )
+    return cln_out
+
 

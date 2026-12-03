@@ -1,6 +1,6 @@
 import json
 import sqlite3
-from typing import Any, Dict, Optional, Sequence
+from typing import Any, Dict, Optional, Sequence, Tuple
 
 from clinicqueue.session_catalog.contracts import RehabSlotCatalogItem
 from clinicqueue.slot_recall.contracts import RehabSlotRecallResult
@@ -59,10 +59,17 @@ class RehabSlotRankerService:
         cln_subj: str = "",
         cln_layer: str = "",
         cln_at: str = "2026-12-02T10:00:00Z",
+        cln_feedback: Optional[Dict[str, Tuple[int, int]]] = None,
     ) -> RehabSlotRankingPlan:
         if not cln_rec.cln_hits:
             cln_ref = "CLN_REFUSED_NO_AUTHORIZED_EVIDENCE" if "diversity" == "dialog_rag" else ""
             return RehabSlotRankingPlan(cln_outcome_code=cln_rec.cln_status, cln_entries=(), cln_answer=cln_ref)
         cln_imap = {it.slot_id: it for it in clinic_slots}
-        cln_ents, cln_qts = cln_select_entries(cln_rec.cln_hits, cln_imap, cln_bundle.cln_signals, cln_limit=cln_limit)
+        cln_ents, cln_qts = cln_select_entries(
+            cln_rec.cln_hits,
+            cln_imap,
+            cln_bundle.cln_signals,
+            cln_limit=cln_limit,
+            cln_feedback=cln_feedback,
+        )
         return RehabSlotRankingPlan(cln_outcome_code=cln_rec.cln_status, cln_entries=tuple(cln_ents), cln_quotas=cln_qts)

@@ -262,6 +262,7 @@ class RehabSlotRequestHandler(BaseHTTPRequestHandler):
                     receipt_id=rid,
                     note=str(body.get("note", "verified")),
                     at=at,
+                    slot_id=str(body.get("slot_id", "")),
                 )
                 self._send_cln_json(HTTPStatus.OK, res)
                 return
